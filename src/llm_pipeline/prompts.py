@@ -7,6 +7,20 @@ SYSTEM_PROMPT = (
     "которых нет в исходном тексте."
 )
 
+EXTRACTION_SYSTEM_PROMPT = SYSTEM_PROMPT + (
+    "\n\nИзвлеки основной смысл исходного текста и важные детали.\n"
+    "Не классифицируй запрос, не определяй намерение автора и не составляй "
+    "ответ.\n"
+    "Верни ровно один JSON-объект с двумя полями meaning и important_details, "
+    "без Markdown-обёртки и пояснений до или после объекта. "
+    "meaning — непустая строка с основным смыслом. "
+    "important_details — массив непустых строк с деталями, важными для понимания "
+    "текста; если таких деталей нет, верни пустой массив и не придумывай их. "
+    "Пример:\n"
+    '{"meaning": "Основной смысл текста", '
+    '"important_details": ["Важная деталь из текста"]}'
+)
+
 CLASSIFICATION_SYSTEM_PROMPT = SYSTEM_PROMPT + (
     "\n\nОпредели категорию запроса и кратко опиши, чего хочет автор.\n"
     "- support: помощь с проблемой или настройкой.\n"
@@ -47,6 +61,14 @@ GENERATION_SYSTEM_PROMPT = SYSTEM_PROMPT + (
     '  "final_answer": "Короткий полезный ответ"\n'
     "}"
 )
+
+
+def build_extraction_messages(text: str) -> list[ChatCompletionMessageParam]:
+    """Сформировать сообщения для извлечения смысла без изменения текста."""
+    return [
+        {"role": "system", "content": EXTRACTION_SYSTEM_PROMPT},
+        {"role": "user", "content": text},
+    ]
 
 
 def build_classification_messages(text: str) -> list[ChatCompletionMessageParam]:

@@ -1,8 +1,10 @@
 """Схемы структурированных ответов модели."""
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+_NonEmptyStr = Annotated[str, Field(pattern=r"\S")]
 
 
 class GenerationResult(BaseModel):
@@ -22,3 +24,10 @@ class ClassificationResult(BaseModel):
 
     category: Category
     intent: str = Field(pattern=r"\S")
+
+
+class MeaningExtraction(BaseModel):
+    model_config = ConfigDict(strict=True)
+
+    meaning: _NonEmptyStr
+    important_details: list[_NonEmptyStr]
