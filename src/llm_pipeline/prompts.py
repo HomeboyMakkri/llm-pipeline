@@ -1,6 +1,6 @@
 from openai.types.chat import ChatCompletionMessageParam
 
-from .schemas import Category, ClassificationResult
+from .schemas import Category, ClassificationResult, MeaningExtraction
 
 SYSTEM_PROMPT = (
     "Опирайся на исходный текст. Не выдумывай факты и не добавляй сведений, "
@@ -34,6 +34,11 @@ CLASSIFICATION_SYSTEM_PROMPT = SYSTEM_PROMPT + (
     "Верни ровно один JSON-объект с двумя строковыми полями category и intent, "
     "без Markdown-обёртки и пояснений до или после объекта. Пример:\n"
     '{"category": "support", "intent": "Узнать, как сбросить пароль"}'
+)
+
+CLASSIFICATION_WITH_EXTRACTION_SYSTEM_PROMPT = CLASSIFICATION_SYSTEM_PROMPT + (
+    "\n\nДополнительно используй переданное извлечение смысла. "
+    "Если извлечение расходится с исходным текстом, опирайся на исходный текст."
 )
 
 ROUTE_INSTRUCTIONS: dict[Category, str] = {
@@ -76,6 +81,27 @@ def build_classification_messages(text: str) -> list[ChatCompletionMessageParam]
     return [
         {"role": "system", "content": CLASSIFICATION_SYSTEM_PROMPT},
         {"role": "user", "content": text},
+    ]
+
+
+def build_classification_messages_with_extraction(
+    text: str, extraction: MeaningExtraction
+) -> list[ChatCompletionMessageParam]:
+    """Сформировать сообщения классификации с проверенным извлечением."""
+    if extraction.important_details:
+        details = "\n".join(f"- {detail}" for detail in extraction.important_details)
+    else:
+        details = "Нет выделенных деталей."
+    return [
+        {"role": "system", "content": CLASSIFICATION_WITH_EXTRACTION_SYSTEM_PROMPT},
+        {
+            "role": "user",
+            "content": (
+                f"Извлечённый смысл:\n{extraction.meaning}\n\n"
+                f"Важные детали:\n{details}\n\n"
+                f"Исходный текст:\n{text}"
+            ),
+        },
     ]
 
 
