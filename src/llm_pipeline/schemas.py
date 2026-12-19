@@ -7,15 +7,6 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 _NonEmptyStr = Annotated[str, Field(pattern=r"\S")]
 
 
-class GenerationResult(BaseModel):
-    model_config = ConfigDict(strict=True)
-
-    summary: str
-    sentiment: str
-    key_points: list[str] = Field(min_length=3, max_length=3)
-    final_answer: str
-
-
 Category = Literal["support", "feedback", "complaint", "sales", "general_question"]
 
 

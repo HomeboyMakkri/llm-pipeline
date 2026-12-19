@@ -23,6 +23,31 @@ class _StubResponse(TypedDict):
     final_answer: str
 
 
+class _ExtractionPayload(TypedDict):
+    meaning: str
+    important_details: list[str]
+
+
+class _ClassificationPayload(TypedDict):
+    category: Category
+    intent: str
+
+
+class _StructuringPayload(TypedDict):
+    summary: str
+    sentiment: str
+    key_points: list[str]
+
+
+class _AnswerPayload(TypedDict):
+    final_answer: str
+
+
+class _VerdictPayload(TypedDict):
+    passed: bool
+    issues: list[str]
+
+
 class _RequestMessage(TypedDict):
     role: str
     content: str
@@ -33,7 +58,6 @@ class _RequestBody(TypedDict):
 
 
 _REQUEST_BODY: TypeAdapter[_RequestBody] = TypeAdapter(_RequestBody)
-
 
 ROOT = Path(__file__).resolve().parents[1]
 RESPONSES: dict[str, _StubResponse] = {
@@ -100,37 +124,113 @@ RESPONSES: dict[str, _StubResponse] = {
 }
 
 
+def _valid_replies(response: _StubResponse) -> list[str]:
+    extraction: _ExtractionPayload = {
+        "meaning": response["summary"],
+        "important_details": [response["key_points"][0]],
+    }
+    classification: _ClassificationPayload = {
+        "category": response["category"],
+        "intent": response["intent"],
+    }
+    structuring: _StructuringPayload = {
+        "summary": response["summary"],
+        "sentiment": response["sentiment"],
+        "key_points": response["key_points"],
+    }
+    answer: _AnswerPayload = {"final_answer": response["final_answer"]}
+    verdict: _VerdictPayload = {"passed": True, "issues": []}
+    return [
+        json.dumps(payload, ensure_ascii=False)
+        for payload in (extraction, classification, structuring, answer, verdict)
+    ]
+
+
 class RoutedCliTest(unittest.TestCase):
-    def test_cli_renders_all_fields_for_each_example(self) -> None:
+    def test_cli_runs_five_stages_for_each_example(self) -> None:
         for filename, response in RESPONSES.items():
             with self.subTest(filename=filename):
                 self.check_example(filename, response)
 
     def check_example(self, filename: str, response: _StubResponse) -> None:
         text = (ROOT / filename).read_text(encoding="utf-8")
-        classification = {"category": response["category"], "intent": response["intent"]}
-        generation = {key: value for key, value in response.items() if key not in classification}
         code, stdout, stderr, requests = self.run_cli(
-            text,
-            [json.dumps(classification, ensure_ascii=False), json.dumps(generation, ensure_ascii=False)],
+            text, _valid_replies(response)
         )
 
         self.assertEqual(code, 0)
-        self.assertEqual(stderr, "")
-        classification_request, generation_request = requests
-        self.assertEqual(classification_request["messages"][1], {"role": "user", "content": text})
-        self.assertIn('"category"', classification_request["messages"][0]["content"])
-        self.assertIn('"intent"', classification_request["messages"][0]["content"])
-        self.assertEqual(generation_request["messages"][1], {
-            "role": "user",
-            "content": f"Намерение автора:\n{response['intent']}\n\nИсходный текст:\n{text}",
-        })
+        self.assertEqual(
+            stderr,
+            "Извлечение смысла: ответ прошёл проверку.\n"
+            "Классификация: ответ прошёл проверку. "
+            f"Категория: {response['category']}.\n"
+            "Структурирование: ответ прошёл проверку.\n"
+            "Ответ: ответ прошёл проверку.\n"
+            "Самопроверка: passed=true.\n",
+        )
+        self.assertEqual(len(requests), 5)
+
+        extraction_request, classification_request, structuring_request, answer_request, self_check_request = requests
+        self.assertEqual(
+            extraction_request["messages"][1], {"role": "user", "content": text}
+        )
+
+        detail = response["key_points"][0]
+        for request in (
+            classification_request,
+            structuring_request,
+            answer_request,
+            self_check_request,
+        ):
+            content = request["messages"][1]["content"]
+            _, separator, tail = content.partition("Исходный текст:")
+            self.assertTrue(separator)
+            self.assertEqual(tail, f"\n{text}")
+            self.assertIn(response["summary"], content)
+            self.assertIn(detail, content)
+
+        self.assertIn(
+            "опирайся на исходный текст",
+            classification_request["messages"][0]["content"],
+        )
+        self.assertIn(
+            response["category"],
+            classification_request["messages"][0]["content"],
+        )
+
+        structuring_content = structuring_request["messages"][1]["content"]
+        self.assertIn(response["category"], structuring_content)
+        self.assertIn(response["intent"], structuring_content)
+        self.assertNotIn("final_answer", structuring_request["messages"][0]["content"])
+
+        answer_content = answer_request["messages"][1]["content"]
+        for value in (
+            response["intent"],
+            response["summary"],
+            response["sentiment"],
+            *response["key_points"],
+        ):
+            self.assertIn(value, answer_content)
         route_cues: dict[str, str] = {
             "general_question": "попроси уточнение",
             "support": "структурированные шаги",
             "feedback": "Поблагодари",
         }
-        self.assertIn(route_cues[response["category"]], generation_request["messages"][0]["content"])
+        self.assertIn(
+            route_cues[response["category"]],
+            answer_request["messages"][0]["content"],
+        )
+
+        self_check_content = self_check_request["messages"][1]["content"]
+        for value in (
+            response["category"],
+            response["intent"],
+            response["summary"],
+            response["sentiment"],
+            *response["key_points"],
+            response["final_answer"],
+        ):
+            self.assertIn(value, self_check_content)
 
         first, second, third = response["key_points"]
         self.assertEqual(
@@ -145,30 +245,75 @@ class RoutedCliTest(unittest.TestCase):
         )
 
     def test_invalid_answers_report_the_stage_without_partial_output(self) -> None:
+        extraction = '{"meaning":"Смысл.","important_details":[]}'
         classification = '{"category":"support","intent":"Сбросить пароль"}'
-        cases = [
-            (["{"], "Классификация: не удалось разобрать ответ модели как JSON."),
+        structuring = (
+            '{"summary":"Вопрос","sentiment":"Нейтральная",'
+            '"key_points":["Первая мысль","Вторая мысль","Третья мысль"]}'
+        )
+        answer = '{"final_answer":"Откройте настройки."}'
+        invalid_structuring = (
+            '{"summary":"Вопрос","sentiment":"Нейтральная",'
+            '"key_points":["Только одна мысль"]}'
+        )
+        cases: list[tuple[list[str], str]] = [
             (
-                ['{"category":"unknown","intent":"Сбросить пароль"}'],
+                ["{"],
+                "Извлечение смысла: не удалось разобрать ответ модели как JSON.",
+            ),
+            (
+                ['{"meaning":"","important_details":[]}'],
+                "Извлечение смысла: ответ модели нарушает контракт. Проверьте поле «meaning».",
+            ),
+            (
+                [extraction, '{"category":"unknown","intent":"Сбросить пароль"}'],
                 "Классификация: ответ модели нарушает контракт. Проверьте поле «category».",
             ),
-            ([classification, "{"], "Генерация: не удалось разобрать ответ модели как JSON."),
+            (
+                [extraction, classification, invalid_structuring],
+                "Структурирование: ответ модели нарушает контракт. Проверьте поле «key_points».",
+            ),
+            (
+                [extraction, classification, structuring, '{"final_answer":" "}'],
+                "Ответ: ответ модели нарушает контракт. Проверьте поле «final_answer».",
+            ),
             (
                 [
+                    extraction,
                     classification,
-                    '{"summary":"Вопрос","sentiment":"Нейтральная",'
-                    '"key_points":["Только одна мысль"],"final_answer":"Откройте настройки."}',
+                    structuring,
+                    answer,
+                    '{"passed":true,"issues":["Есть замечание"]}',
                 ],
-                "Генерация: ответ модели нарушает контракт. Проверьте поле «key_points».",
+                "Самопроверка: ответ модели нарушает контракт.",
             ),
         ]
         for replies, diagnostic in cases:
             with self.subTest(diagnostic=diagnostic):
-                code, stdout, stderr, requests = self.run_cli("Как сбросить пароль?", replies)
+                code, stdout, stderr, requests = self.run_cli(
+                    "Как сбросить пароль?", replies
+                )
                 self.assertEqual(code, 1)
                 self.assertEqual(stdout, "")
-                self.assertEqual(stderr, diagnostic + "\n")
+                self.assertTrue(stderr.endswith(diagnostic + "\n"))
                 self.assertEqual(len(requests), len(replies))
+
+    def test_negative_verdict_returns_one_and_hides_result(self) -> None:
+        response = RESPONSES["support_request.txt"]
+        replies = _valid_replies(response)
+        issue = "Ответ противоречит исходному тексту."
+        replies[-1] = json.dumps(
+            {"passed": False, "issues": [issue]}, ensure_ascii=False
+        )
+
+        code, stdout, stderr, requests = self.run_cli(
+            (ROOT / "support_request.txt").read_text(encoding="utf-8"), replies
+        )
+
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout, "")
+        self.assertTrue(stderr.endswith(f"Самопроверка: passed=false.\nПричина отказа: {issue}\n"))
+        self.assertEqual(len(requests), 5)
 
     def run_cli(
         self, text: str, replies: list[str]

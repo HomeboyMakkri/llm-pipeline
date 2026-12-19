@@ -5,8 +5,20 @@ from typing import NoReturn, TypeVar
 from pydantic import BaseModel, ValidationError
 
 from .llm_client import get_response
-from .prompts import build_classification_messages, build_generation_messages
-from .schemas import ClassificationResult, GenerationResult
+from .prompts import (
+    build_answer_messages,
+    build_classification_messages_with_extraction,
+    build_extraction_messages,
+    build_self_check_messages,
+    build_structuring_messages,
+)
+from .schemas import (
+    ClassificationResult,
+    FinalAnswer,
+    MeaningExtraction,
+    SelfCheckResult,
+    StructuredFields,
+)
 
 _Result = TypeVar("_Result", bound=BaseModel)
 
@@ -36,30 +48,71 @@ def _parse_response(response: str, schema: type[_Result], stage: str) -> _Result
 
 def main() -> int:
     text = sys.stdin.read()
+    extraction = _parse_response(
+        get_response(build_extraction_messages(text)),
+        MeaningExtraction,
+        "Извлечение смысла",
+    )
+    if extraction is None:
+        return 1
+    print("Извлечение смысла: ответ прошёл проверку.", file=sys.stderr)
+
     classification = _parse_response(
-        get_response(build_classification_messages(text)),
+        get_response(build_classification_messages_with_extraction(text, extraction)),
         ClassificationResult,
         "Классификация",
     )
     if classification is None:
         return 1
-
-    result = _parse_response(
-        get_response(build_generation_messages(text, classification)),
-        GenerationResult,
-        "Генерация",
+    print(
+        "Классификация: ответ прошёл проверку. "
+        f"Категория: {classification.category}.",
+        file=sys.stderr,
     )
-    if result is None:
+
+    fields = _parse_response(
+        get_response(build_structuring_messages(text, extraction, classification)),
+        StructuredFields,
+        "Структурирование",
+    )
+    if fields is None:
+        return 1
+    print("Структурирование: ответ прошёл проверку.", file=sys.stderr)
+
+    answer = _parse_response(
+        get_response(build_answer_messages(text, extraction, classification, fields)),
+        FinalAnswer,
+        "Ответ",
+    )
+    if answer is None:
+        return 1
+    print("Ответ: ответ прошёл проверку.", file=sys.stderr)
+
+    verdict = _parse_response(
+        get_response(
+            build_self_check_messages(
+                text, extraction, classification, fields, answer
+            )
+        ),
+        SelfCheckResult,
+        "Самопроверка",
+    )
+    if verdict is None:
+        return 1
+    print(f"Самопроверка: passed={str(verdict.passed).lower()}.", file=sys.stderr)
+    if not verdict.passed:
+        for issue in verdict.issues:
+            print(f"Причина отказа: {issue}", file=sys.stderr)
         return 1
 
-    print(f"Краткое содержание: {result.summary}")
+    print(f"Краткое содержание: {fields.summary}")
     print(f"Категория: {classification.category}")
     print(f"Намерение: {classification.intent}")
-    print(f"Тональность: {result.sentiment}")
+    print(f"Тональность: {fields.sentiment}")
     print("\nКлючевые мысли:")
-    for number, point in enumerate(result.key_points, start=1):
+    for number, point in enumerate(fields.key_points, start=1):
         print(f"{number}. {point}")
-    print(f"\nИтоговый ответ:\n{result.final_answer}")
+    print(f"\nИтоговый ответ:\n{answer.final_answer}")
     return 0
 
 

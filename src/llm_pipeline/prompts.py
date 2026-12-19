@@ -57,23 +57,6 @@ ROUTE_INSTRUCTIONS: dict[Category, str] = {
     "general_question": "Ответь прямо, а если явного вопроса нет, попроси уточнение.",
 }
 
-GENERATION_SYSTEM_PROMPT = SYSTEM_PROMPT + (
-    "\n\nИспользуй переданное намерение. Не классифицируй текст повторно "
-    "и не определяй намерение заново.\n"
-    "Верни ровно один JSON-объект без Markdown-обёртки и пояснений вокруг него. "
-    "Используй только четыре поля из примера. В summary используй не более 60 слов, "
-    "в key_points помести ровно три ключевые мысли, а в final_answer дай краткий "
-    "ответ по инструкции ниже.\n"
-    "{\n"
-    '  "summary": "Краткое содержание",\n'
-    '  "sentiment": "Метка тональности текста",\n'
-    '  "key_points": ["Первая ключевая мысль", "Вторая ключевая мысль", '
-    '"Третья ключевая мысль"],\n'
-    '  "final_answer": "Короткий полезный ответ"\n'
-    "}"
-)
-
-
 STRUCTURING_SYSTEM_PROMPT = SYSTEM_PROMPT + (
     "\n\nСоставь структурированные поля по исходному тексту, извлечённому смыслу "
     "и проверенной классификации. Не классифицируй текст повторно и не составляй "
@@ -130,14 +113,6 @@ def build_extraction_messages(text: str) -> list[ChatCompletionMessageParam]:
     """Сформировать сообщения для извлечения смысла без изменения текста."""
     return [
         {"role": "system", "content": EXTRACTION_SYSTEM_PROMPT},
-        {"role": "user", "content": text},
-    ]
-
-
-def build_classification_messages(text: str) -> list[ChatCompletionMessageParam]:
-    """Сформировать сообщения для классификации, не изменяя исходный текст."""
-    return [
-        {"role": "system", "content": CLASSIFICATION_SYSTEM_PROMPT},
         {"role": "user", "content": text},
     ]
 
@@ -203,23 +178,6 @@ def build_answer_messages(
                 f"Ключевые мысли:\n{points}\n\n"
                 f"Исходный текст:\n{text}"
             ),
-        },
-    ]
-
-
-def build_generation_messages(
-    text: str, classification: ClassificationResult
-) -> list[ChatCompletionMessageParam]:
-    """Сформировать сообщения с инструкцией для уже проверенной категории."""
-    instruction = ROUTE_INSTRUCTIONS[classification.category]
-    return [
-        {
-            "role": "system",
-            "content": f"{GENERATION_SYSTEM_PROMPT}\n\nИнструкция для final_answer: {instruction}",
-        },
-        {
-            "role": "user",
-            "content": f"Намерение автора:\n{classification.intent}\n\nИсходный текст:\n{text}",
         },
     ]
 
