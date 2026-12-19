@@ -1,6 +1,12 @@
 from openai.types.chat import ChatCompletionMessageParam
 
-from .schemas import Category, ClassificationResult, MeaningExtraction
+from .schemas import (
+    Category,
+    ClassificationResult,
+    FinalAnswer,
+    MeaningExtraction,
+    StructuredFields,
+)
 
 SYSTEM_PROMPT = (
     "Опирайся на исходный текст. Не выдумывай факты и не добавляй сведений, "
@@ -68,6 +74,58 @@ GENERATION_SYSTEM_PROMPT = SYSTEM_PROMPT + (
 )
 
 
+STRUCTURING_SYSTEM_PROMPT = SYSTEM_PROMPT + (
+    "\n\nСоставь структурированные поля по исходному тексту, извлечённому смыслу "
+    "и проверенной классификации. Не классифицируй текст повторно и не составляй "
+    "ответ автору.\n"
+    "Верни ровно один JSON-объект с тремя полями summary, sentiment и key_points, "
+    "без Markdown-обёртки и пояснений до или после объекта. "
+    "В summary используй не более 60 слов. В key_points помести ровно три "
+    "ключевые мысли. Пример:\n"
+    '{"summary": "Краткое содержание", "sentiment": "Метка тональности", '
+    '"key_points": ["Первая мысль", "Вторая мысль", "Третья мысль"]}'
+)
+
+ANSWER_SYSTEM_PROMPT = SYSTEM_PROMPT + (
+    "\n\nСоставь итоговый ответ, используя исходный текст, извлечённый смысл, "
+    "проверенное намерение и структурированные поля. Не классифицируй текст "
+    "повторно и не пересобирай summary, sentiment или key_points.\n"
+    "Не выдавай общие пояснения за факты о конкретном случае. Для общего вопроса "
+    "можно опираться на общие знания, если они не противоречат исходному тексту; "
+    "отсутствие ответа в тексте не означает отсутствие вопроса.\n"
+    "Верни ровно один JSON-объект с единственным непустым строковым полем "
+    "final_answer, без Markdown-обёртки и пояснений до или после объекта. Пример:\n"
+    '{"final_answer": "Короткий полезный ответ"}'
+)
+
+SELF_CHECK_SYSTEM_PROMPT = SYSTEM_PROMPT + (
+    "\n\nПроверь структурированные поля и итоговый ответ по исходному тексту. "
+    "Найди противоречия и пропуски деталей, важных для намерения автора. "
+    "Извлечение смысла и классификация помогают проверке, но исходный текст "
+    "остаётся главным источником.\n"
+    "Для каждого замечания укажи, что именно противоречит исходному тексту "
+    "или какая важная деталь пропущена. Не переписывай и не исправляй ответ. "
+    "Если существенных проблем нет, верни passed=true и пустой issues; "
+    "если есть хотя бы одна проблема, верни passed=false и перечисли её в issues.\n"
+    "Верни ровно один JSON-объект с полями passed и issues, без Markdown "
+    "и пояснений до или после объекта. Примеры:\n"
+    '{"passed": true, "issues": []}\n'
+    '{"passed": false, "issues": ["Ответ противоречит исходному тексту"]}'
+)
+
+
+def _format_extraction(extraction: MeaningExtraction) -> str:
+    """Отформатировать проверенное извлечение для сообщения user."""
+    if extraction.important_details:
+        details = "\n".join(f"- {detail}" for detail in extraction.important_details)
+    else:
+        details = "Нет выделенных деталей."
+    return (
+        f"Извлечённый смысл:\n{extraction.meaning}\n\n"
+        f"Важные детали:\n{details}"
+    )
+
+
 def build_extraction_messages(text: str) -> list[ChatCompletionMessageParam]:
     """Сформировать сообщения для извлечения смысла без изменения текста."""
     return [
@@ -88,17 +146,61 @@ def build_classification_messages_with_extraction(
     text: str, extraction: MeaningExtraction
 ) -> list[ChatCompletionMessageParam]:
     """Сформировать сообщения классификации с проверенным извлечением."""
-    if extraction.important_details:
-        details = "\n".join(f"- {detail}" for detail in extraction.important_details)
-    else:
-        details = "Нет выделенных деталей."
     return [
         {"role": "system", "content": CLASSIFICATION_WITH_EXTRACTION_SYSTEM_PROMPT},
         {
             "role": "user",
             "content": (
-                f"Извлечённый смысл:\n{extraction.meaning}\n\n"
-                f"Важные детали:\n{details}\n\n"
+                f"{_format_extraction(extraction)}\n\n"
+                f"Исходный текст:\n{text}"
+            ),
+        },
+    ]
+
+
+def build_structuring_messages(
+    text: str, extraction: MeaningExtraction, classification: ClassificationResult
+) -> list[ChatCompletionMessageParam]:
+    """Сформировать сообщения для структурирования без итогового ответа."""
+    return [
+        {"role": "system", "content": STRUCTURING_SYSTEM_PROMPT},
+        {
+            "role": "user",
+            "content": (
+                f"{_format_extraction(extraction)}\n\n"
+                f"Категория: {classification.category}\n"
+                f"Намерение автора:\n{classification.intent}\n\n"
+                f"Исходный текст:\n{text}"
+            ),
+        },
+    ]
+
+
+def build_answer_messages(
+    text: str,
+    extraction: MeaningExtraction,
+    classification: ClassificationResult,
+    fields: StructuredFields,
+) -> list[ChatCompletionMessageParam]:
+    """Сформировать сообщения ответа с одной инструкцией по категории."""
+    instruction = ROUTE_INSTRUCTIONS[classification.category]
+    points = "\n".join(
+        f"{number}. {point}"
+        for number, point in enumerate(fields.key_points, start=1)
+    )
+    return [
+        {
+            "role": "system",
+            "content": f"{ANSWER_SYSTEM_PROMPT}\n\nИнструкция для final_answer: {instruction}",
+        },
+        {
+            "role": "user",
+            "content": (
+                f"{_format_extraction(extraction)}\n\n"
+                f"Намерение автора:\n{classification.intent}\n\n"
+                f"Краткое содержание:\n{fields.summary}\n\n"
+                f"Тональность:\n{fields.sentiment}\n\n"
+                f"Ключевые мысли:\n{points}\n\n"
                 f"Исходный текст:\n{text}"
             ),
         },
@@ -118,5 +220,35 @@ def build_generation_messages(
         {
             "role": "user",
             "content": f"Намерение автора:\n{classification.intent}\n\nИсходный текст:\n{text}",
+        },
+    ]
+
+
+def build_self_check_messages(
+    text: str,
+    extraction: MeaningExtraction,
+    classification: ClassificationResult,
+    fields: StructuredFields,
+    answer: FinalAnswer,
+) -> list[ChatCompletionMessageParam]:
+    """Сформировать сообщения для проверки готового ответа по источнику."""
+    points = "\n".join(
+        f"{number}. {point}"
+        for number, point in enumerate(fields.key_points, start=1)
+    )
+    return [
+        {"role": "system", "content": SELF_CHECK_SYSTEM_PROMPT},
+        {
+            "role": "user",
+            "content": (
+                f"{_format_extraction(extraction)}\n\n"
+                f"Категория: {classification.category}\n"
+                f"Намерение автора:\n{classification.intent}\n\n"
+                f"Краткое содержание:\n{fields.summary}\n\n"
+                f"Тональность:\n{fields.sentiment}\n\n"
+                f"Ключевые мысли:\n{points}\n\n"
+                f"Итоговый ответ:\n{answer.final_answer}\n\n"
+                f"Исходный текст:\n{text}"
+            ),
         },
     ]
