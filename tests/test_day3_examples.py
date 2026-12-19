@@ -161,13 +161,20 @@ class RoutedCliTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(
             stderr,
-            "Извлечение смысла: ответ прошёл проверку.\n"
-            "Классификация: ответ прошёл проверку. "
+            "INFO llm_pipeline: Извлечение смысла: запрос к модели.\n"
+            "INFO llm_pipeline: Извлечение смысла: ответ прошёл проверку.\n"
+            "INFO llm_pipeline: Классификация: запрос к модели.\n"
+            "INFO llm_pipeline: Классификация: ответ прошёл проверку. "
             f"Категория: {response['category']}.\n"
-            "Структурирование: ответ прошёл проверку.\n"
-            "Ответ: ответ прошёл проверку.\n"
-            "Самопроверка: passed=true.\n",
+            "INFO llm_pipeline: Структурирование: запрос к модели.\n"
+            "INFO llm_pipeline: Структурирование: ответ прошёл проверку.\n"
+            "INFO llm_pipeline: Ответ: запрос к модели.\n"
+            "INFO llm_pipeline: Ответ: ответ прошёл проверку.\n"
+            "INFO llm_pipeline: Самопроверка: запрос к модели.\n"
+            "INFO llm_pipeline: Самопроверка: passed=true.\n",
         )
+        self.assertNotIn(text, stderr)
+        self.assertNotIn("local-test-key", stderr)
         self.assertEqual(len(requests), 5)
 
         extraction_request, classification_request, structuring_request, answer_request, self_check_request = requests
@@ -295,7 +302,18 @@ class RoutedCliTest(unittest.TestCase):
                 )
                 self.assertEqual(code, 1)
                 self.assertEqual(stdout, "")
-                self.assertTrue(stderr.endswith(diagnostic + "\n"))
+                self.assertTrue(
+                    stderr.endswith(f"ERROR llm_pipeline: {diagnostic}\n")
+                )
+                self.assertTrue(
+                    stderr.startswith(
+                        "INFO llm_pipeline: Извлечение смысла: запрос к модели.\n"
+                    )
+                )
+                self.assertNotIn("Как сбросить пароль?", stderr)
+                self.assertNotIn("local-test-key", stderr)
+                for reply in replies:
+                    self.assertNotIn(reply, stderr)
                 self.assertEqual(len(requests), len(replies))
 
     def test_negative_verdict_returns_one_and_hides_result(self) -> None:
@@ -306,13 +324,21 @@ class RoutedCliTest(unittest.TestCase):
             {"passed": False, "issues": [issue]}, ensure_ascii=False
         )
 
-        code, stdout, stderr, requests = self.run_cli(
-            (ROOT / "support_request.txt").read_text(encoding="utf-8"), replies
-        )
+        text = (ROOT / "support_request.txt").read_text(encoding="utf-8")
+        code, stdout, stderr, requests = self.run_cli(text, replies)
 
         self.assertEqual(code, 1)
         self.assertEqual(stdout, "")
-        self.assertTrue(stderr.endswith(f"Самопроверка: passed=false.\nПричина отказа: {issue}\n"))
+        self.assertTrue(
+            stderr.endswith(
+                "INFO llm_pipeline: Самопроверка: passed=false.\n"
+                f"ERROR llm_pipeline: Причина отказа: {issue}\n"
+            )
+        )
+        self.assertNotIn(text, stderr)
+        self.assertNotIn("local-test-key", stderr)
+        for reply in replies:
+            self.assertNotIn(reply, stderr)
         self.assertEqual(len(requests), 5)
 
     def run_cli(
